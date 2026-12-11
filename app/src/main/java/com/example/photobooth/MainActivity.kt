@@ -1,334 +1,283 @@
 package com.example.photobooth
 
-import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
+import android.app.AlertDialog
 import android.os.Bundle
 import android.os.CountDownTimer
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.view.Gravity
 import android.view.View
-import android.widget.Button
-import android.widget.ImageView
-import android.widget.ProgressBar
-import android.widget.TextView
-import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageCapture
-import androidx.camera.core.ImageCaptureException
-import androidx.camera.core.Preview
+import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.*
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var viewFinder: PreviewView
-    private lateinit var countdownText: TextView
-    private lateinit var statusText: TextView
-    private lateinit var actionButton: Button
-    private lateinit var printButton: Button
-    private lateinit var previewImage: ImageView
-    private lateinit var progressBar: ProgressBar
-
-    private var imageCapture: ImageCapture? = null
     private lateinit var cameraExecutor: ExecutorService
+    private var imageCapture: ImageCapture? = null
+    private lateinit var previewView: PreviewView
+    private lateinit var countdownText: TextView
+    private lateinit var captureBtn: Button
+    private lateinit var settingsBtn: ImageButton
 
-    private val capturedFiles = mutableListOf<File>()
-    private var generatedStripFile: File? = null
-    private var isSessionRunning = false
-
-    private val requestPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            startCamera()
-        } else {
-            Toast.makeText(this, "برای کارکرد کیوسک، دسترسی دوربین الزامی است.", Toast.LENGTH_LONG).show()
-        }
-    }
+    private lateinit var settingsManager: SettingsManager
+    private val capturedPhotos = mutableListOf<File>()
+    private var currentFilter = PhotoFilter.NORMAL
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(createKioskView())
+        settingsManager = SettingsManager(this)
+        currentFilter = settingsManager.getSettings().defaultFilter
+
+        val rootLayout = FrameLayout(this)
+        previewView = PreviewView(this)
+        rootLayout.addView(
+            previewView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+
+        countdownText = TextView(this).apply {
+            textSize = 72f
+            setTextColor(android.graphics.Color.YELLOW)
+            visibility = View.GONE
+            gravity = Gravity.CENTER
+        }
+        rootLayout.addView(
+            countdownText,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER
+            }
+        )
+
+        // دکمه شات اصلی
+        captureBtn = Button(this).apply {
+            text = "شروع عکاسی (۴ شات)"
+            setBackgroundColor(android.graphics.Color.parseColor("#4A148C"))
+            setTextColor(android.graphics.Color.WHITE)
+            setOnClickListener { startPhotoSession() }
+        }
+        rootLayout.addView(
+            captureBtn,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                setMargins(0, 0, 0, 80)
+            }
+        )
+
+        // دکمه تنظیمات ادمین (گوشه بالا راست)
+        settingsBtn = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_manage)
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setOnClickListener { showAdminSettingsDialog() }
+        }
+        rootLayout.addView(
+            settingsBtn,
+            FrameLayout.LayoutParams(120, 120).apply {
+                gravity = Gravity.TOP or Gravity.END
+                setMargins(0, 50, 40, 0)
+            }
+        )
+
+        setContentView(rootLayout)
 
         cameraExecutor = Executors.newSingleThreadExecutor()
-
-        if (allPermissionsGranted()) {
-            startCamera()
-        } else {
-            requestPermissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-
-        actionButton.setOnClickListener {
-            if (!isSessionRunning) {
-                startPhotoSession()
-            } else {
-                resetKiosk()
-            }
-        }
-
-        printButton.setOnClickListener {
-            val stripFile = generatedStripFile
-            if (stripFile != null && stripFile.exists()) {
-                val printManager = getSystemService(Context.PRINT_SERVICE) as? PrintManager
-                if (printManager != null) {
-                    val printAttributes = PrintAttributes.Builder()
-                        .setMediaSize(PrintAttributes.MediaSize("PHOTO_STRIP_2X6", "نوار ۲ در ۶", 2000, 6000))
-                        .build()
-                    // ارسال context و stripFile به صورت صحیح
-                    printManager.print("Photobooth_Strip", PrintStripAdapter(this, stripFile), printAttributes)
-                } else {
-                    Toast.makeText(this, "سرویس پرینت در دسترس نیست", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
+        startCamera()
     }
-
-    private fun allPermissionsGranted() = ContextCompat.checkSelfPermission(
-        baseContext, Manifest.permission.CAMERA
-    ) == PackageManager.PERMISSION_GRANTED
 
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
-            val cameraProvider: ProcessCameraProvider = cameraProviderFuture.get()
-
+            val cameraProvider = cameraProviderFuture.get()
             val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(viewFinder.surfaceProvider)
+                it.setSurfaceProvider(previewView.surfaceProvider)
             }
-
             imageCapture = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
 
             val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
-
             try {
                 cameraProvider.unbindAll()
                 cameraProvider.bindToLifecycle(this, cameraSelector, preview, imageCapture)
             } catch (exc: Exception) {
-                try {
-                    cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
-                } catch (e: Exception) {
-                    statusText.text = "خطا در اتصال به سنسور دوربین"
-                }
+                // در صورت نبود دوربین جلو، سوئیچ به دوربین پشت
+                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
     private fun startPhotoSession() {
-        isSessionRunning = true
-        actionButton.text = "شروع مجدد"
-        printButton.visibility = View.GONE
-        previewImage.visibility = View.GONE
-        viewFinder.visibility = View.VISIBLE
-        capturedFiles.clear()
-        cleanOldFiles()
+        capturedPhotos.clear()
+        captureBtn.isEnabled = false
+        settingsBtn.visibility = View.GONE
         takeNextPhoto(1)
     }
 
-    private fun takeNextPhoto(photoIndex: Int) {
-        if (photoIndex > 4) {
-            statusText.text = "در حال ساخت نوار عکس..."
-            progressBar.visibility = View.VISIBLE
-            renderStrip()
+    private fun takeNextPhoto(index: Int) {
+        if (index > 4) {
+            onSessionComplete()
             return
         }
 
-        statusText.text = "آماده برای عکس $photoIndex از ۴"
+        val seconds = settingsManager.getSettings().countdownSeconds
         countdownText.visibility = View.VISIBLE
 
-        object : CountDownTimer(3200, 1000) {
+        object : CountDownTimer((seconds * 1000).toLong(), 1000) {
             override fun onTick(millisUntilFinished: Long) {
-                val sec = (millisUntilFinished / 1000)
-                countdownText.text = if (sec > 0) sec.toString() else "لبخند بزنید!"
+                val secLeft = (millisUntilFinished / 1000) + 1
+                countdownText.text = "$secLeft"
             }
 
             override fun onFinish() {
-                countdownText.visibility = View.GONE
-                capturePhoto(photoIndex)
+                countdownText.text = "لبخند! 📸"
+                captureSingleShot { file ->
+                    capturedPhotos.add(file)
+                    countdownText.postDelayed({
+                        countdownText.visibility = View.GONE
+                        takeNextPhoto(index + 1)
+                    }, 800)
+                }
             }
         }.start()
     }
 
-    private fun capturePhoto(photoIndex: Int) {
-        val imageCapture = imageCapture ?: return
-        val photoFile = File(cacheDir, "shot_${photoIndex}_${System.currentTimeMillis()}.jpg")
+    private fun captureSingleShot(onSaved: (File) -> Unit) {
+        val capture = imageCapture ?: return
+        val photoFile = File(
+            outputDirectory,
+            "SHOT_${System.currentTimeMillis()}.jpg"
+        )
         val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
 
-        imageCapture.takePicture(
+        capture.takePicture(
             outputOptions,
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageSavedCallback {
-                override fun onError(exc: ImageCaptureException) {
-                    statusText.text = "خطا در ثبت عکس: ${exc.message}"
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    onSaved(photoFile)
                 }
-
-                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    capturedFiles.add(photoFile)
-                    takeNextPhoto(photoIndex + 1)
+                override fun onError(exception: ImageCaptureException) {
+                    Toast.makeText(this@MainActivity, "خطا در ثبت شات", Toast.LENGTH_SHORT).show()
                 }
             }
         )
     }
 
-    private fun renderStrip() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            val stripFile = File(cacheDir, "strip_${System.currentTimeMillis()}.jpg")
-            val success = StripRenderer.renderStrip(capturedFiles, stripFile)
-
-            withContext(Dispatchers.Main) {
-                progressBar.visibility = View.GONE
-                if (success) {
-                    generatedStripFile = stripFile
-                    statusText.text = "نوار عکس شما آماده است!"
-                    viewFinder.visibility = View.GONE
-                    previewImage.visibility = View.VISIBLE
-                    previewImage.setImageURI(android.net.Uri.fromFile(stripFile))
-                    printButton.visibility = View.VISIBLE
-                } else {
-                    statusText.text = "خطا در ترکیب عکس‌ها"
-                }
-                isSessionRunning = false
-                actionButton.text = "عکس‌برداری جدید"
-            }
-        }
-    }
-
-    private fun resetKiosk() {
-        isSessionRunning = false
-        actionButton.text = "شروع عکاسی"
-        printButton.visibility = View.GONE
-        previewImage.visibility = View.GONE
-        viewFinder.visibility = View.VISIBLE
+    private fun onSessionComplete() {
+        captureBtn.isEnabled = true
+        settingsBtn.visibility = View.VISIBLE
         countdownText.visibility = View.GONE
-        progressBar.visibility = View.GONE
-        statusText.text = "برای شروع دکمه را لمس کنید"
-        cleanOldFiles()
+
+        // باز کردن پاپ‌آپ انتخاب فیلتر توسط مهمان قبل از چاپ
+        showFilterChoiceDialog()
     }
 
-    private fun cleanOldFiles() {
-        lifecycleScope.launch(Dispatchers.IO) {
-            cacheDir.listFiles()?.forEach { file ->
-                if (file.name.startsWith("shot_") || file.name.startsWith("strip_")) {
-                    file.delete()
+    private fun showFilterChoiceDialog() {
+        val filters = arrayOf(
+            "رنگ طبیعی (Normal)",
+            "سیاه و سفید پرکنتراست (Glam B&W)",
+            "نوستالژیک گرم (Sepia)",
+            "وینتیج مات (Cool Vintage)"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("انتخاب افکت و استایل چاپ")
+            .setItems(filters) { _, which ->
+                currentFilter = when (which) {
+                    1 -> PhotoFilter.BW_GLAM
+                    2 -> PhotoFilter.SEPIA
+                    3 -> PhotoFilter.COOL_VINTAGE
+                    else -> PhotoFilter.NORMAL
                 }
+                renderAndPrint()
             }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun renderAndPrint() {
+        val settings = settingsManager.getSettings()
+        val stripFile = File(outputDirectory, "STRIP_${System.currentTimeMillis()}.jpg")
+
+        val success = StripRenderer.renderStrip(
+            inputFiles = capturedPhotos,
+            outputFile = stripFile,
+            settings = settings,
+            activeFilter = currentFilter
+        )
+
+        if (success) {
+            val printManager = getSystemService(PRINT_SERVICE) as PrintManager
+            val jobName = "${getString(R.string.app_name)} Print"
+            val adapter = PrintStripAdapter(this, stripFile)
+            printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        } else {
+            Toast.makeText(this, "خطا در ترکیب نوار عکس", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun createKioskView(): View {
-        val root = android.widget.RelativeLayout(this).apply {
-            setBackgroundColor(android.graphics.Color.parseColor("#121212"))
+    private fun showAdminSettingsDialog() {
+        val current = settingsManager.getSettings()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(50, 40, 50, 20)
         }
 
-        viewFinder = PreviewView(this).apply {
-            id = View.generateViewId()
-            layoutParams = android.widget.RelativeLayout.LayoutParams(
-                android.widget.RelativeLayout.LayoutParams.MATCH_PARENT,
-                android.widget.RelativeLayout.LayoutParams.MATCH_PARENT
-            )
+        val titleInput = EditText(this).apply {
+            hint = "عنوان رویداد / نام صاحب مجلس"
+            setText(current.eventTitle)
         }
-        root.addView(viewFinder)
-
-        previewImage = ImageView(this).apply {
-            id = View.generateViewId()
-            visibility = View.GONE
-            layoutParams = android.widget.RelativeLayout.LayoutParams(
-                android.widget.RelativeLayout.LayoutParams.MATCH_PARENT,
-                android.widget.RelativeLayout.LayoutParams.MATCH_PARENT
-            )
-            scaleType = ImageView.ScaleType.FIT_CENTER
+        val venueInput = EditText(this).apply {
+            hint = "مکان / باغ تالار"
+            setText(current.venueSubtitle)
         }
-        root.addView(previewImage)
+        val footerInput = EditText(this).apply {
+            hint = "متن پاورقی / تاریخ مجلس"
+            setText(current.footerText)
+        }
+        val countdownInput = EditText(this).apply {
+            hint = "شمارش معکوس (ثانیه)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(current.countdownSeconds.toString())
+        }
 
-        countdownText = TextView(this).apply {
-            id = View.generateViewId()
-            visibility = View.GONE
-            textSize = 72f
-            setTextColor(android.graphics.Color.WHITE)
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            val params = android.widget.RelativeLayout.LayoutParams(
-                android.widget.RelativeLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.RelativeLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                addRule(android.widget.RelativeLayout.CENTER_IN_PARENT)
+        layout.addView(titleInput)
+        layout.addView(venueInput)
+        layout.addView(footerInput)
+        layout.addView(countdownInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("تنظیمات اختصاصی مجلس")
+            .setView(layout)
+            .setPositiveButton("ذخیره") { _, _ ->
+                val newSettings = current.copy(
+                    eventTitle = titleInput.text.toString(),
+                    venueSubtitle = venueInput.text.toString(),
+                    footerText = footerInput.text.toString(),
+                    countdownSeconds = countdownInput.text.toString().toIntOrNull() ?: 3
+                )
+                settingsManager.saveSettings(newSettings)
+                Toast.makeText(this, "تنظیمات مجلس ذخیره شد", Toast.LENGTH_SHORT).show()
             }
-            layoutParams = params
-        }
-        root.addView(countdownText)
-
-        progressBar = ProgressBar(this).apply {
-            id = View.generateViewId()
-            visibility = View.GONE
-            val params = android.widget.RelativeLayout.LayoutParams(
-                android.widget.RelativeLayout.LayoutParams.WRAP_CONTENT,
-                android.widget.RelativeLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                addRule(android.widget.RelativeLayout.CENTER_IN_PARENT)
-            }
-            layoutParams = params
-        }
-        root.addView(progressBar)
-
-        val bottomPanel = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 32)
-            setBackgroundColor(android.graphics.Color.parseColor("#CC000000"))
-            val params = android.widget.RelativeLayout.LayoutParams(
-                android.widget.RelativeLayout.LayoutParams.MATCH_PARENT,
-                android.widget.RelativeLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                addRule(android.widget.RelativeLayout.ALIGN_PARENT_BOTTOM)
-            }
-            layoutParams = params
-        }
-
-        statusText = TextView(this).apply {
-            text = "برای شروع دکمه را لمس کنید"
-            textSize = 18f
-            setTextColor(android.graphics.Color.WHITE)
-            textAlignment = View.TEXT_ALIGNMENT_CENTER
-            setPadding(0, 0, 0, 16)
-        }
-        bottomPanel.addView(statusText)
-
-        val buttonsRow = android.widget.LinearLayout(this).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-        }
-
-        actionButton = Button(this).apply {
-            text = "شروع عکاسی"
-            textSize = 16f
-            layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        buttonsRow.addView(actionButton)
-
-        printButton = Button(this).apply {
-            text = "چاپ نوار عکس"
-            textSize = 16f
-            visibility = View.GONE
-            val lp = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            lp.marginStart = 16
-            layoutParams = lp
-        }
-        buttonsRow.addView(printButton)
-
-        bottomPanel.addView(buttonsRow)
-        root.addView(bottomPanel)
-
-        return root
+            .setNegativeButton("انصراف", null)
+            .show()
     }
+
+    private val outputDirectory: File
+        get() {
+            val mediaDir = externalMediaDirs.firstOrNull()?.let {
+                File(it, resources.getString(R.string.app_name)).apply { mkdirs() }
+            }
+            return if (mediaDir != null && mediaDir.exists()) mediaDir else filesDir
+        }
 
     override fun onDestroy() {
         super.onDestroy()
