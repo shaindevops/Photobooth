@@ -1,7 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-<style name="Theme.Photobooth" parent="android:style/Theme.Material.Light.NoActionBar">
-    <item name="android:fontFamily">sans</item><item name="android:colorAccent">#4A148C</item>
-    <item name="android:navigationBarColor">#000000</item><item name="android:windowLightStatusBar">true</item>
-    <item name="android:statusBarColor">#FFF8FF</item>
-</style>
+    <style name="Theme.Photobooth" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="colorAccent">#4A148C</item>
+        <item name="android:navigationBarColor">#000000</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#FFF8FF</item>
+    </style>
 </resources>
