@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- پس‌زمینه دایره‌ای با رنگ بنفش تیره متناسب با تم برنامه -->
+    <path
+        android:fillColor="#4A148C"
+        android:pathData="M54,54m-42,0a42,42 0,1 1,84 0a42,42 0,1 1,-84 0"/>
+    <!-- بدنه دوربین -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38,38h32c2.2,0 4,1.8 4,4v24c0,2.2 -1.8,4 -4,4H38c-2.2,0 -4,-1.8 -4,-4V42c0,-2.2 1.8,-4 4,-4z"/>
+    <!-- لنز دوربین -->
+    <path
+        android:fillColor="#4A148C"
+        android:pathData="M54,54m-8,0a8,8 0,1 1,16 0a8,8 0,1 1,-16 0"/>
+    <!-- فلاش دوربین -->
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M65,43m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0"/>
+</vector>
